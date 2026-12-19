@@ -15,7 +15,6 @@ from tests.utils import (
     ConstructorEager,
     assert_equal_data,
     is_windows,
-    uses_pyarrow_backend,
 )
 
 data = {"a": [3, 1, None, 2]}
@@ -227,18 +226,17 @@ def test_cum_min_series(
     ],
 )
 @pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("dtype", [nw.Float32, nw.Float64])
 def test_cum_min_infinite_floats(
     request: pytest.FixtureRequest,
     constructor_eager: ConstructorEager,
     values: list[float | None],
     expected_cum_min: list[float | None],
     expected_reverse_cum_min: list[float | None],
+    dtype: type[nw.Float32 | nw.Float64],
     *,
     reverse: bool,
 ) -> None:
-    if uses_pyarrow_backend(constructor_eager) and PYARROW_VERSION < PkgVersion("26"):
-        # pandas and Modin call the PyArrow kernel directly: https://github.com/apache/arrow/issues/51194
-        pytest.skip(reason="affected by PyArrow bug fixed upstream in 26.0")
     if "polars" in str(constructor_eager) and POLARS_VERSION < PkgVersion("1.31"):
         # Polars<1.31 seeds the cumulative kernel with the largest finite value, so a
         # leading (in accumulation order) infinity is replaced by it.
@@ -249,7 +247,33 @@ def test_cum_min_infinite_floats(
             )
 
     df = nw.from_native(constructor_eager({"a": values}), eager_only=True)
-    result = df.select(nw.col("a").cum_min(reverse=reverse))
+    casted = nw.col("a").cast(dtype)
+    result = df.select(casted.cum_min(reverse=reverse))
 
+    assert result.schema == df.select(casted).schema
     expected = expected_reverse_cum_min if reverse else expected_cum_min
     assert_equal_data(result, {"a": expected})
+
+
+@pytest.mark.skipif(
+    PANDAS_VERSION < PkgVersion("2.1"), reason="pyarrow cummin requires pandas 2.1+"
+)
+@pytest.mark.parametrize("reverse", [True, False])
+def test_cum_min_pandas_pyarrow_preserves_index_and_name(*, reverse: bool) -> None:
+    pytest.importorskip("pandas")
+    pytest.importorskip("pyarrow")
+
+    import pandas as pd
+
+    s = pd.Series(
+        [float("inf"), None, 3.0, 4.0],
+        name="a",
+        dtype="Float64[pyarrow]",
+        index=[8, 7, 6, 5],
+    )
+    result = nw.from_native(s, series_only=True).cum_min(reverse=reverse).to_native()
+    expected_values = [3.0, None, 3.0, 4.0] if reverse else [float("inf"), None, 3.0, 3.0]
+    expected = pd.Series(
+        expected_values, name="a", dtype="Float64[pyarrow]", index=[8, 7, 6, 5]
+    )
+    pd.testing.assert_series_equal(result, expected)

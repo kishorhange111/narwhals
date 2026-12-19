@@ -10,11 +10,9 @@ from tests.utils import (
     DUCKDB_VERSION,
     PANDAS_VERSION,
     POLARS_VERSION,
-    PYARROW_VERSION,
     Constructor,
     ConstructorEager,
     assert_equal_data,
-    uses_pyarrow_backend,
 )
 
 data = {"a": [1, 3, None, 2]}
@@ -212,6 +210,7 @@ def test_cum_max_series(
 @pytest.mark.parametrize(
     ("values", "expected_cum_max", "expected_reverse_cum_max"),
     [
+        ([0.0], [0.0], [0.0]),
         ([-1.0, -3.0, -2.0, -5.0], [-1.0, -1.0, -1.0, -1.0], [-1.0, -2.0, -2.0, -5.0]),
         ([float("-inf"), -3.0, -2.0], [float("-inf"), -3.0, -2.0], [-2.0, -2.0, -2.0]),
         ([-1.0, None, -3.0, -0.5], [-1.0, None, -1.0, -0.5], [-0.5, None, -0.5, -0.5]),
@@ -229,9 +228,6 @@ def test_cum_max_non_positive_floats(
     *,
     reverse: bool,
 ) -> None:
-    if uses_pyarrow_backend(constructor_eager) and PYARROW_VERSION < PkgVersion("26"):
-        # pandas and Modin call the PyArrow kernel directly: https://github.com/apache/arrow/issues/51194
-        pytest.skip(reason="affected by PyArrow bug fixed upstream in 26.0")
     if "polars" in str(constructor_eager) and POLARS_VERSION < PkgVersion("1.31"):
         # Polars<1.31 seeds the cumulative kernel with the lowest finite value, so a
         # leading (in accumulation order) `-inf` is replaced by it.
@@ -248,3 +244,24 @@ def test_cum_max_non_positive_floats(
     assert result.schema == df.select(casted).schema
     expected = expected_reverse_cum_max if reverse else expected_cum_max
     assert_equal_data(result, {"a": expected})
+
+
+@pytest.mark.skipif(
+    PANDAS_VERSION < PkgVersion("2.1"), reason="pyarrow cummax requires pandas 2.1+"
+)
+@pytest.mark.parametrize("reverse", [True, False])
+def test_cum_max_pandas_pyarrow_preserves_index_and_name(*, reverse: bool) -> None:
+    pytest.importorskip("pandas")
+    pytest.importorskip("pyarrow")
+
+    import pandas as pd
+
+    s = pd.Series(
+        [-1.0, None, -3.0, -0.5], name="a", dtype="Float64[pyarrow]", index=[8, 7, 6, 5]
+    )
+    result = nw.from_native(s, series_only=True).cum_max(reverse=reverse).to_native()
+    expected_values = [-0.5, None, -0.5, -0.5] if reverse else [-1.0, None, -1.0, -0.5]
+    expected = pd.Series(
+        expected_values, name="a", dtype="Float64[pyarrow]", index=[8, 7, 6, 5]
+    )
+    pd.testing.assert_series_equal(result, expected)

@@ -1098,19 +1098,60 @@ class PandasLikeSeries(EagerSeries[Any]):
         )
         return self._with_native(result)
 
+    # narwhals-canary: delete this line to confirm you have read the full diff
+    def _cum_min_max_pyarrow(
+        self, pc_func: Callable[..., ChunkedArrayAny], inf: float, *, reverse: bool
+    ) -> Self:  # pragma: no cover
+        # Only executed on PyArrow<26 (https://github.com/apache/arrow/issues/51194).
+        import pyarrow as pa  # ignore-banned-import
+
+        def _pc_cum(ca: ChunkedArrayAny) -> ChunkedArrayAny:
+            start = pa.scalar(inf, ca.type)
+            if reverse:
+                return pc_func(ca[::-1], start=start, skip_nulls=True)[::-1]
+            return pc_func(ca, start=start, skip_nulls=True)
+
+        return self._with_native(self._apply_pyarrow_compute_func(self.native, _pc_cum))
+
     def cum_min(self, *, reverse: bool) -> Self:
+        native = self.native
+        if (
+            self.is_native_dtype_pyarrow(native.dtype)
+            and self.dtype.is_float()
+            and Implementation.PYARROW._backend_version() < (26,)
+        ):  # pragma: no cover
+            # PyArrow<26 seeds float accumulators with finite values instead of `±inf`:
+            # https://github.com/apache/arrow/issues/51194
+            import pyarrow.compute as pc
+
+            return self._cum_min_max_pyarrow(
+                pc.cumulative_min, float("inf"), reverse=reverse
+            )
         result = (
-            self.native.cummin(skipna=True)
+            native.cummin(skipna=True)
             if not reverse
-            else self.native[::-1].cummin(skipna=True)[::-1]
+            else native[::-1].cummin(skipna=True)[::-1]
         )
         return self._with_native(result)
 
     def cum_max(self, *, reverse: bool) -> Self:
+        native = self.native
+        if (
+            self.is_native_dtype_pyarrow(native.dtype)
+            and self.dtype.is_float()
+            and Implementation.PYARROW._backend_version() < (26,)
+        ):  # pragma: no cover
+            # PyArrow<26 seeds float accumulators with finite values instead of `±inf`:
+            # https://github.com/apache/arrow/issues/51194
+            import pyarrow.compute as pc
+
+            return self._cum_min_max_pyarrow(
+                pc.cumulative_max, float("-inf"), reverse=reverse
+            )
         result = (
-            self.native.cummax(skipna=True)
+            native.cummax(skipna=True)
             if not reverse
-            else self.native[::-1].cummax(skipna=True)[::-1]
+            else native[::-1].cummax(skipna=True)[::-1]
         )
         return self._with_native(result)
 
